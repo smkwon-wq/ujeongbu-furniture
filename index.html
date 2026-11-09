@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>현황판</title>
+<style>
+  :root{--bg:#f4f3ef;--ink:#1d1d1b;--mute:#6b6a64;--line:#d8d6ce;--hi:#1d1d1b}
+  *{box-sizing:border-box}
+  body{margin:0;min-height:100vh;display:grid;place-items:center;background:var(--bg);color:var(--ink);
+       font-family:"Malgun Gothic","Apple SD Gothic Neo",sans-serif;padding:16px}
+  form{width:100%;max-width:320px}
+  h1{font-size:18px;margin:0 0 4px}
+  p{color:var(--mute);font-size:13px;margin:0 0 20px;line-height:1.5}
+  input{width:100%;font-size:16px;padding:12px;border:1px solid var(--line);border-radius:6px;background:#fff}
+  button{width:100%;margin-top:10px;font-size:16px;padding:12px;border:0;border-radius:6px;background:var(--hi);color:#fff}
+  button:disabled{opacity:.5}
+  .msg{min-height:20px;margin-top:10px;font-size:13px;color:#c92a2a}
+</style>
+</head>
+<body>
+<form id="f" autocomplete="on">
+  <h1>현황판</h1>
+  <p>비밀번호를 넣어 주세요. 한 번 넣으면 이 기기에서는 다시 묻지 않습니다.</p>
+  <input id="pw" type="password" autocomplete="current-password" placeholder="비밀번호" required>
+  <button id="go" type="submit">열기</button>
+  <div class="msg" id="msg"></div>
+</form>
+<script>
+(async function(){
+  const $ = id => document.getElementById(id);
+  const qs = new URLSearchParams(location.search);
+  const next = qs.get('next');
+  const target = (!next || next === 'index.html') ? 'home.html' : next.split('/').map(encodeURIComponent).join('/');
+  if (!('serviceWorker' in navigator) || !window.crypto || !crypto.subtle) {
+    $('msg').textContent = '이 화면(앱 안 브라우저)에서는 열 수 없습니다. 크롬이나 사파리로 열어 주세요.';
+    $('go').disabled = true; return;
+  }
+  const reg = await navigator.serviceWorker.register('sw.js');
+  const idb = () => new Promise((ok, no) => { const r = indexedDB.open('ujb-lock', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('k'); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
+  const db = await idb();
+  const saved = await new Promise(ok => { const q = db.transaction('k').objectStore('k').get('key'); q.onsuccess = () => ok(q.result); q.onerror = () => ok(null); });
+  if (qs.get('bad')) {
+    await new Promise(ok => { const t = db.transaction('k', 'readwrite'); t.objectStore('k').delete('key'); t.oncomplete = ok; });
+    if (reg.active) reg.active.postMessage({type: 'forget'});
+    $('msg').textContent = '비밀번호가 바뀌었습니다. 새 비밀번호를 넣어 주세요.';
+  } else if (saved) {
+    await navigator.serviceWorker.ready; location.replace(target); return;
+  }
+  const hex = h => new Uint8Array(h.match(/../g).map(x => parseInt(x, 16)));
+  $('f').addEventListener('submit', async ev => {
+    ev.preventDefault(); $('go').disabled = true; $('msg').textContent = '';
+    try {
+      const meta = await (await fetch('lock.json', {cache: 'no-store'})).json();
+      const base = await crypto.subtle.importKey('raw', new TextEncoder().encode($('pw').value), 'PBKDF2', false, ['deriveBits']);
+      const bits = await crypto.subtle.deriveBits({name: 'PBKDF2', hash: 'SHA-256', salt: hex(meta.salt), iterations: meta.iter}, base, 256);
+      const key = await crypto.subtle.importKey('raw', bits, 'AES-GCM', false, ['decrypt']);
+      const chk = hex(meta.check);
+      await crypto.subtle.decrypt({name: 'AES-GCM', iv: chk.slice(0, 12)}, key, chk.slice(12));
+      await new Promise(ok => { const t = db.transaction('k', 'readwrite'); t.objectStore('k').put(new Uint8Array(bits), 'key'); t.oncomplete = ok; });
+      await navigator.serviceWorker.ready;
+      location.replace(target);
+    } catch (e) {
+      $('msg').textContent = '비밀번호가 맞지 않습니다.'; $('go').disabled = false; $('pw').select();
+    }
+  });
+})();
+</script>
+</body>
+</html>
